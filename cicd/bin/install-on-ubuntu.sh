@@ -44,6 +44,10 @@ wait_for_apt_lock() {
     done
 }
 
+# Ubuntu AMIs default to the regional EC2 mirror, which has had multi-hour slowdowns that
+# push this install past the CI timeout. archive.ubuntu.com is served through a CDN.
+sudo sed -i -E 's#http://[a-z0-9-]+\.ec2\.archive\.ubuntu\.com#http://archive.ubuntu.com#' /etc/apt/sources.list
+
 # Install basic tools
 wait_for_apt_lock
 sudo apt update
