@@ -169,6 +169,7 @@ def _mode_to_result_and_type(
         result_type = ResultTypeEnum.binary_classification
         label = Label.NO if result_value else Label.YES  # Map false / 0 to "YES" and true / 1 to "NO"
         result = BinaryClassificationResult(
+            result_type=result_type,
             confidence=confidence,
             source=source,
             from_edge=True,
@@ -186,6 +187,7 @@ def _mode_to_result_and_type(
             result_value = max_count if greater_than_max else result_value
         result_type = ResultTypeEnum.counting
         result = CountingResult(
+            result_type=result_type,
             confidence=confidence,
             source=source,
             from_edge=True,
@@ -199,6 +201,7 @@ def _mode_to_result_and_type(
         multi_class_mode_configuration = MultiClassModeConfiguration(**mode_configuration)
         result_type = ResultTypeEnum.multi_classification
         result = MultiClassificationResult(
+            result_type=result_type,
             confidence=confidence,
             source=source,
             from_edge=True,
@@ -209,6 +212,7 @@ def _mode_to_result_and_type(
         result_type = ResultTypeEnum.bounding_box
         label = list(BoundingBoxLabelEnum)[result_value].value
         result = BoundingBoxResult(
+            result_type=result_type,
             confidence=confidence,
             source=source,
             from_edge=True,

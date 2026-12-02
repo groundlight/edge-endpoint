@@ -1,4 +1,5 @@
 import base64
+import json
 from typing import Any
 
 import pytest
@@ -9,6 +10,7 @@ from model import (
     BinaryClassificationResult,
     BoundingBoxResult,
     CountingResult,
+    ImageQuery,
     Label,
     ModeEnum,
     MultiClassificationResult,
@@ -474,6 +476,32 @@ class TestCreateIQ:
             oodd_mlb_key="mlb_oodd_xyz",
         )
         assert iq.result.model_binary_id == "mlb_primary_abc"
+
+    @pytest.mark.parametrize(
+        "mode, mode_configuration, result_class",
+        [
+            (ModeEnum.BINARY, None, BinaryClassificationResult),
+            (ModeEnum.COUNT, {"max_count": 5, "class_name": "test_class"}, CountingResult),
+            (ModeEnum.MULTI_CLASS, {"class_names": ["0", "1"]}, MultiClassificationResult),
+            (ModeEnum.BOUNDING_BOX, {"max_num_bboxes": 5, "class_name": "test_class"}, BoundingBoxResult),
+        ],
+    )
+    def test_create_iq_result_keeps_its_type_through_json(self, mode, mode_configuration, result_class):
+        """Clients parse ``result`` as an undiscriminated union, so it needs its own result_type to pick the class."""
+        iq = create_iq(
+            detector_id=prefixed_ksuid("det_"),
+            mode=mode,
+            mode_configuration=mode_configuration,
+            result_value=1,
+            confidence=0.8,
+            confidence_threshold=self.confidence_threshold,
+            is_done_processing=True,
+            rois=[],
+        )
+        payload = iq.model_dump_json()
+        body = json.loads(payload)
+        assert body["result"]["result_type"] == body["result_type"]
+        assert isinstance(ImageQuery.model_validate_json(payload).result, result_class)
 
     def test_create_iq_stamps_only_primary_mlb_key(self):
         """When OODD is disabled, only mlb_key is populated under edge_result."""
