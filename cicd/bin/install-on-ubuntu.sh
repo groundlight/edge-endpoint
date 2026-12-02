@@ -61,8 +61,7 @@ sudo apt install -y \
     curl \
     wget \
     tree \
-    bash-completion \
-    ffmpeg
+    bash-completion
 
 # Download the edge-endpoint code from the private GHEC source of truth.
 # Token is the short-lived workflow GITHUB_TOKEN, injected by Pulumi into user-data
