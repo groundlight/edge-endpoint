@@ -53,11 +53,20 @@ class APIError(Exception):
     """
     pass
 
-def call_api(url: str, params: dict, timeout: float | None = None) -> dict:
+def sdk_token(gl: ExperimentalApi) -> str | None:
+    """The API token the SDK client is using now. The SDK rotates the API token, after which the original
+    GROUNDLIGHT_API_TOKEN is rejected with 401 "Could not authenticate with any method"."""
+    try:
+        return gl.api_client.configuration.api_key.get("ApiToken")
+    except AttributeError:
+        return None
+
+
+def call_api(url: str, params: dict, timeout: float | None = None, token: str | None = None) -> dict:
     """Perform a GET request with API token and return decoded JSON or raise APIError."""
 
     headers = {
-        "X-API-Token": os.environ.get('GROUNDLIGHT_API_TOKEN')
+        "X-API-Token": token or os.environ.get('GROUNDLIGHT_API_TOKEN')
     }
 
     disable_tls = os.environ.get('DISABLE_TLS_VERIFY', '0') == '1'
@@ -74,7 +83,7 @@ def call_api(url: str, params: dict, timeout: float | None = None) -> dict:
 def get_detector_pipelines(gl: ExperimentalApi, detector_id: str) -> list[dict]:
     """Return all MLPipeline records for a detector via the pipelines endpoint."""
     url = gl.endpoint + f"/v1/detectors/{detector_id}/pipelines"
-    data = call_api(url, {})
+    data = call_api(url, {}, token=sdk_token(gl))
     return data.get("results", [])
 
 
@@ -99,7 +108,7 @@ def call_edge_api(gl_client: ExperimentalApi, path: str, params: dict) -> dict:
     """Perform a GET request against the Edge Endpoint's edge-api and return decoded JSON."""
     url = gl_client.endpoint.replace('/device-api', '/edge-api') + path
 
-    return call_api(url, params)
+    return call_api(url, params, token=sdk_token(gl_client))
 
 def get_detector_edge_pipeline_configs(gl: ExperimentalApi, detector_id: str) -> dict:
     """
@@ -137,13 +146,13 @@ def _get_status_metrics(gl: ExperimentalApi) -> dict:
     """Retrieve the consolidated edge status metrics JSON from the Edge Endpoint's /status/metrics.json."""
     base = gl.endpoint.replace('/device-api', '')
     url = base + '/status/metrics.json'
-    return call_api(url, {})
+    return call_api(url, {}, token=sdk_token(gl))
 
 def _get_resources(gl: ExperimentalApi, timeout: float = 5.0) -> dict:
     """Retrieve the resource utilization JSON from the Edge Endpoint's /status/resources.json."""
     base = gl.endpoint.replace('/device-api', '')
     url = base + '/status/resources.json'
-    return call_api(url, {}, timeout=timeout)
+    return call_api(url, {}, timeout=timeout, token=sdk_token(gl))
 
 def get_container_images_map(gl: ExperimentalApi) -> dict[str, dict[str, str]]:
     """Return a map of pod -> {container: image_id} from edge status metrics."""

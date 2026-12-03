@@ -138,7 +138,7 @@ def load_completed(path: Path) -> set[SpecKey]:
 def fetch_resources(gl: ExperimentalApi) -> dict:
     """Fetch /status/resources.json from the Edge Endpoint."""
     base = gl.endpoint.replace("/device-api", "")
-    return glh.call_api(base + "/status/resources.json", {})
+    return glh.call_api(base + "/status/resources.json", {}, token=glh.sdk_token(gl))
 
 
 def detector_resource_row(resources: dict, detector_id: str) -> Optional[dict]:
