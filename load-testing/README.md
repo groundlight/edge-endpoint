@@ -9,7 +9,7 @@ An edge endpoint should be set up on the machine where you want to perform load 
 ## Advanced Configuration of the Edge Endpoint
 You may want to configure both the edge endpoint and the inference server containers to have the optimal number of workers. A general guideline is that your number of edge endpoint workers shouldn't exceed the number of CPU cores on your machine. Try to set your number of inference workers to maximize GPU utilization (if using a GPU).
 
-**To configure edge endpoint workers**: Set `uvicornWorkers` (default `8`) in [values.yaml](/deploy/helm/groundlight-edge-endpoint/values.yaml), or pass `--set uvicornWorkers=<n>` to the helm command. If NGINX runs out of connections under load, raise `nginxWorkerConnections` (default `256`) the same way.
+**To configure edge endpoint workers**: Set `uvicornWorkers` (default `8`) in [values.yaml](/deploy/helm/groundlight-edge-endpoint/values.yaml), or pass `--set uvicornWorkers=<n>` to the helm command. If NGINX runs out of connections under load (clients see "Remote end closed connection without response"), raise `nginxWorkerConnections` (default `4096`) the same way.
 
 **To configure inference server workers** (uvicorn workers for FastAPI inference pods, model instances for Triton): Set `inferenceDeployment.workers` (default `1`) in [values.yaml](/deploy/helm/groundlight-edge-endpoint/values.yaml), or pass `--set inferenceDeployment.workers=<n>` to the helm command. It applies to inference deployments created after the change, so delete the existing `inferencemodel-*` deployments if you want them to pick it up.
 

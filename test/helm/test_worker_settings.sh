@@ -47,7 +47,7 @@ inference_replicas() {
 
 out="$(render)"
 assert_contains "default uvicorn workers" "$out" "\"--workers\", \"8\", ${EDGE_ENDPOINT_PORT_ARGS}"
-assert_contains "default nginx worker_connections" "$out" "worker_connections 256;"
+assert_contains "default nginx worker_connections" "$out" "worker_connections 4096;"
 assert_contains "default inference workers" "$out" "$(inference_workers_env 1)"
 assert_contains "default inference replicas" "$out" "$(inference_replicas 1)"
 
@@ -62,7 +62,7 @@ assert_contains "status monitor keeps one worker" "$out" "$STATUS_MONITOR_CMD"
 # without this chart's defaults; null removes a value the same way.
 out="$(render --set uvicornWorkers=null --set nginxWorkerConnections=null --set inferenceDeployment.workers=null --set inferenceDeployment.replicas=null)"
 assert_contains "missing uvicornWorkers means 8" "$out" "\"--workers\", \"8\", ${EDGE_ENDPOINT_PORT_ARGS}"
-assert_contains "missing nginxWorkerConnections means 256" "$out" "worker_connections 256;"
+assert_contains "missing nginxWorkerConnections means 4096" "$out" "worker_connections 4096;"
 assert_contains "missing inferenceDeployment.workers means 1" "$out" "$(inference_workers_env 1)"
 assert_contains "missing inferenceDeployment.replicas means 1" "$out" "$(inference_replicas 1)"
 

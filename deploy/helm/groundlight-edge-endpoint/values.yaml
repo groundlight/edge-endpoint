@@ -62,9 +62,10 @@ edgeEndpointHttpsPort: 30143
 # to keep this at or below the number of CPU cores on the device.
 uvicornWorkers: 8
 
-# Maximum simultaneous connections per NGINX worker. This counts connections to the upstream
-# servers as well as to clients, so one proxied request uses two.
-nginxWorkerConnections: 256
+# Maximum simultaneous connections per NGINX worker (the chart runs one). This counts connections to
+# the upstream servers as well as to clients, so each proxied request uses two: 4096 allows about 2048
+# requests in flight. When the limit is reached, NGINX drops new requests without a response.
+nginxWorkerConnections: 4096
 
 # This is used as the base of the name for the PersistentVolume. The full name of the volume is 
 # created by appending the namespace to this value. Generally, this should not be overridden.
