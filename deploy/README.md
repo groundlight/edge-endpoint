@@ -367,6 +367,22 @@ inference pods to the new server, one detector at a time. The new pod starts bef
 and the edge endpoint detects which server each pod runs, so detectors keep serving during the move.
 Setting the value back moves them back.
 
+The same happens after any upgrade that changes the inference pod template, such as a new `inferenceTag`
+or a change to `inferenceDeployment.workers` or `cpuThreads`.
+- **How it's detected.** Each inference pod template records a checksum of the chart's inference template
+  (`groundlight.dev/pod-template-checksum`). Every `helm upgrade` restarts the edge-endpoint pod, and its
+  model updater then moves each detector whose checksum differs from the current template's.
+- **Not covered.** `inferenceDeployment.replicas` and `strategy` aren't part of the pod template, so existing
+  deployments keep theirs, including a replica count set with `kubectl scale`.
+- **Manual edits.** A pod template edit on one deployment, such as `kubectl set env WORKERS=8` for only a
+  saturated OODD pod, survives model rollouts. The next upgrade that changes the inference pod template
+  replaces it with the chart's template. Only the replica count is kept.
+- **Duration.** Each move cold-loads one detector's pods, about 70 s for small models on a 4× T4 device, and
+  longer for large ones. On a dense device a full pass takes a while (60 detectors is over an hour), and a
+  new model for a detector waits until the pass reaches it.
+- **Upgrading.** Deployments from a chart without the checksum count as outdated, so the first upgrade to a
+  chart with it moves every detector once.
+
 `--set gpuSharing=mps` lets Triton inference pods share each GPU through CUDA MPS. Without it the GPU
 time-slices between the pods' separate CUDA contexts; with it their kernels run side by side.
 - **Where it applies.** Only with `inferenceServer=triton` on x86_64 GPU devices. Anywhere else (FastAPI,

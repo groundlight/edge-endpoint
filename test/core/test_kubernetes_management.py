@@ -100,6 +100,8 @@ spec:
         env:
         - name: MODEL_NAME
           value: placeholder-model-name
+        - name: WORKERS
+          value: "1"
 """
 
 
@@ -107,6 +109,22 @@ def _deployment_with_annotations(annotations: dict | None):
     dep = MagicMock()
     dep.spec.template.metadata.annotations = annotations
     return dep
+
+
+def _manager_with_template(template: str = TEMPLATE):
+    from app.core.kubernetes_management import pod_template_checksum
+
+    mgr = _make_manager()
+    mgr._inference_deployment_template = template
+    mgr._pod_template_checksum = pod_template_checksum(template)
+    return mgr
+
+
+def _with_checksum(annotations: dict, template: str = TEMPLATE) -> dict:
+    """`annotations` plus the checksum of `template`, as on a deployment rendered from it."""
+    from app.core.kubernetes_management import POD_TEMPLATE_CHECKSUM_ANNOTATION, pod_template_checksum
+
+    return {**annotations, POD_TEMPLATE_CHECKSUM_ANNOTATION: pod_template_checksum(template)}
 
 
 class TestDeploymentInferenceServer:
@@ -186,7 +204,7 @@ class TestPodTemplateIsOutdated:
             ),
             ({"groundlight.dev/inference-server": "fastapi"}, "triton", "none", True),
             ({"groundlight.dev/inference-server": "fastapi"}, "fastapi", "none", False),
-            (None, "fastapi", "none", False),
+            ({}, "fastapi", "none", False),
         ],
     )
     def test_compares_server_and_sharing_annotations_with_the_configuration(
@@ -195,9 +213,9 @@ class TestPodTemplateIsOutdated:
         monkeypatch.setenv("INFERENCE_SERVER", server)
         monkeypatch.setenv("GPU_SHARING", sharing)
         monkeypatch.delenv("GPU_PLACEMENT", raising=False)
-        mgr = _make_manager()
+        mgr = _manager_with_template()
 
-        assert mgr.pod_template_is_outdated(_deployment_with_annotations(annotations)) is outdated
+        assert mgr.pod_template_is_outdated(_deployment_with_annotations(_with_checksum(annotations))) is outdated
 
     @pytest.mark.parametrize(
         "placement_annotation, placement, outdated",
@@ -219,18 +237,68 @@ class TestPodTemplateIsOutdated:
         annotations = {"groundlight.dev/inference-server": "triton", "groundlight.dev/gpu-sharing": "mps"}
         if placement_annotation is not None:
             annotations["groundlight.dev/gpu-placement"] = placement_annotation
-        mgr = _make_manager()
+        mgr = _manager_with_template()
 
-        assert mgr.pod_template_is_outdated(_deployment_with_annotations(annotations)) is outdated
+        assert mgr.pod_template_is_outdated(_deployment_with_annotations(_with_checksum(annotations))) is outdated
+
+    @pytest.mark.parametrize("annotations", [None, {}, {"groundlight.dev/pod-template-checksum": "0123456789abcdef"}])
+    def test_a_missing_or_different_template_checksum_is_outdated(self, monkeypatch: pytest.MonkeyPatch, annotations):
+        """Covers deployments from a chart without the checksum, and ones rendered from an older template."""
+        monkeypatch.delenv("INFERENCE_SERVER", raising=False)
+        monkeypatch.delenv("GPU_SHARING", raising=False)
+        monkeypatch.delenv("GPU_PLACEMENT", raising=False)
+        mgr = _manager_with_template()
+
+        assert mgr.pod_template_is_outdated(_deployment_with_annotations(annotations)) is True
+
+    def test_a_deployment_from_before_a_workers_change_is_outdated(self, monkeypatch: pytest.MonkeyPatch):
+        """Server, sharing and placement are unchanged, so only the checksum catches the new WORKERS."""
+        monkeypatch.delenv("INFERENCE_SERVER", raising=False)
+        monkeypatch.delenv("GPU_SHARING", raising=False)
+        monkeypatch.delenv("GPU_PLACEMENT", raising=False)
+        deployment = _deployment_with_annotations(_with_checksum({}))
+
+        assert _manager_with_template().pod_template_is_outdated(deployment) is False
+        upgraded = _manager_with_template(TEMPLATE.replace('value: "1"', 'value: "8"'))
+        assert upgraded.pod_template_is_outdated(deployment) is True
+
+
+class TestPodTemplateChecksum:
+    def test_changes_with_the_pod_template(self):
+        from app.core.kubernetes_management import pod_template_checksum
+
+        changed = TEMPLATE.replace('value: "1"', 'value: "8"')
+        assert changed != TEMPLATE
+        assert pod_template_checksum(changed) != pod_template_checksum(TEMPLATE)
+
+    def test_ignores_the_deployment_replicas_and_the_service(self):
+        """Replicas aren't part of the pod template, so changing them mustn't roll every detector."""
+        from app.core.kubernetes_management import pod_template_checksum
+
+        changed = TEMPLATE.replace("spec:\n  template:", "spec:\n  replicas: 2\n  template:").replace(
+            "port: 8000", "port: 9000"
+        )
+        assert changed != TEMPLATE
+        assert pod_template_checksum(changed) == pod_template_checksum(TEMPLATE)
+
+    def test_ignores_key_order(self):
+        from app.core.kubernetes_management import pod_template_checksum
+
+        reordered = TEMPLATE.replace(
+            "      - name: inference-server\n        image: gl-edge-inference:abc123-triton\n",
+            "      - image: gl-edge-inference:abc123-triton\n        name: inference-server\n",
+        )
+        assert reordered != TEMPLATE
+        assert pod_template_checksum(reordered) == pod_template_checksum(TEMPLATE)
 
 
 class TestRerenderInferenceDeployment:
     def test_replaces_the_pod_template_with_one_rendered_from_the_current_template(self):
         """A JSON patch replaces the whole pod template, so nothing from the old server is merged in."""
+        from app.core.kubernetes_management import POD_TEMPLATE_CHECKSUM_ANNOTATION, pod_template_checksum
         from app.core.naming import get_edge_inference_deployment_name, get_edge_inference_model_name
 
-        mgr = _make_manager()
-        mgr._inference_deployment_template = TEMPLATE
+        mgr = _manager_with_template()
         with patch("app.core.kubernetes_management.get_current_model_version", return_value=7):
             mgr.rerender_inference_deployment("det_abc", is_oodd=True)
 
@@ -242,16 +310,19 @@ class TestRerenderInferenceDeployment:
         template = op["value"]
         container = template["spec"]["containers"][0]
         assert container["image"] == "gl-edge-inference:abc123-triton"
-        assert container["env"] == [{"name": "MODEL_NAME", "value": get_edge_inference_model_name("det_abc", True)}]
+        assert container["env"] == [
+            {"name": "MODEL_NAME", "value": get_edge_inference_model_name("det_abc", True)},
+            {"name": "WORKERS", "value": "1"},
+        ]
         assert template["metadata"]["labels"] == {"instance": "instance-det_abc-oodd"}
         annotations = template["metadata"]["annotations"]
         assert annotations["groundlight.dev/inference-server"] == "triton"
         assert annotations["groundlight.dev/model-version"] == "7"
+        assert annotations[POD_TEMPLATE_CHECKSUM_ANNOTATION] == pod_template_checksum(TEMPLATE)
 
     def test_stamps_a_restart_so_an_unchanged_template_still_rolls(self):
         """A deployment already on the configured server renders to its current template; it must still roll."""
-        mgr = _make_manager()
-        mgr._inference_deployment_template = TEMPLATE
+        mgr = _manager_with_template()
         with (
             patch("app.core.kubernetes_management.get_current_model_version", return_value=7),
             patch("app.core.kubernetes_management.datetime") as dt,
@@ -262,6 +333,32 @@ class TestRerenderInferenceDeployment:
         [op] = mgr._app_kube_client.patch_namespaced_deployment.call_args.kwargs["body"]
         annotations = op["value"]["metadata"]["annotations"]
         assert annotations["kubectl.kubernetes.io/restartedAt"] == "2026-10-20T12:00:00"
+
+    def test_a_rerendered_deployment_is_up_to_date(self, monkeypatch: pytest.MonkeyPatch):
+        """Otherwise the model updater would move the same detector on every pass."""
+        monkeypatch.setenv("INFERENCE_SERVER", "triton")
+        monkeypatch.delenv("GPU_SHARING", raising=False)
+        monkeypatch.delenv("GPU_PLACEMENT", raising=False)
+        mgr = _manager_with_template()
+        with patch("app.core.kubernetes_management.get_current_model_version", return_value=7):
+            mgr.rerender_inference_deployment("det_abc")
+
+        [op] = mgr._app_kube_client.patch_namespaced_deployment.call_args.kwargs["body"]
+        rerendered = _deployment_with_annotations(op["value"]["metadata"]["annotations"])
+        assert mgr.pod_template_is_outdated(rerendered) is False
+
+
+class TestCreateInferenceDeployment:
+    def test_records_the_template_checksum(self):
+        from app.core.kubernetes_management import POD_TEMPLATE_CHECKSUM_ANNOTATION, pod_template_checksum
+
+        mgr = _manager_with_template()
+        with patch("app.core.kubernetes_management.get_current_model_version", return_value=7):
+            mgr.create_inference_deployment("det_abc")
+
+        body = mgr._app_kube_client.create_namespaced_deployment.call_args.kwargs["body"]
+        annotations = body["spec"]["template"]["metadata"]["annotations"]
+        assert annotations[POD_TEMPLATE_CHECKSUM_ANNOTATION] == pod_template_checksum(TEMPLATE)
 
 
 def _deployment(name: str, selector: dict | None) -> V1Deployment:
@@ -323,7 +420,7 @@ class TestNamespaceScoping:
             patch("app.core.kubernetes_management.kube_client.CoreV1Api") as core_api,
             patch(
                 "app.core.kubernetes_management.InferenceDeploymentManager._load_inference_deployment_template",
-                return_value="",
+                return_value=TEMPLATE,
             ),
         ):
             from app.core.kubernetes_management import InferenceDeploymentManager

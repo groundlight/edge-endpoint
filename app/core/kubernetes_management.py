@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import os
 from datetime import datetime
@@ -26,12 +28,27 @@ logger = logging.getLogger(__name__)
 # The `app` label on inference pods, which inference Deployments and Services select on.
 INFERENCE_SERVER_APP_LABEL = "inference-server"
 DETECTOR_ID_ANNOTATION = "groundlight.dev/detector-id"
+# Pod template annotation recording the checksum of the inference template a deployment's pods were rendered from.
+POD_TEMPLATE_CHECKSUM_ANNOTATION = "groundlight.dev/pod-template-checksum"
+
+
+def pod_template_checksum(inference_template: str) -> str:
+    """Checksum of the Deployment pod template in `inference_template`, before per-detector substitution.
+
+    It changes with every chart value rendered into the inference pods (such as `inferenceDeployment.workers` or
+    `inferenceTag`), but not with the Deployment's replicas or the Service. Deployments record it, so changing how
+    it is computed moves every detector on every device once.
+    """
+    deployment = next(doc for doc in yaml.safe_load_all(inference_template) if doc and doc["kind"] == "Deployment")
+    canonical = json.dumps(deployment["spec"]["template"], sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
 class InferenceDeploymentManager:
     def __init__(self) -> None:
         self._setup_kube_client()
         self._inference_deployment_template = self._load_inference_deployment_template()
+        self._pod_template_checksum = pod_template_checksum(self._inference_deployment_template)
 
     def _set_runtime_annotations(self, ann: dict, detector_id: str, is_oodd: bool, model_version: int | None) -> None:
         """Populate standard runtime annotations for inference pods."""
@@ -142,6 +159,8 @@ class InferenceDeploymentManager:
         for doc in docs:
             if doc.get("kind") == "Deployment":
                 self._annotate_pod_template(doc, detector_id, is_oodd, model_version)
+                annotations = doc["spec"]["template"]["metadata"]["annotations"]
+                annotations[POD_TEMPLATE_CHECKSUM_ANNOTATION] = self._pod_template_checksum
         return docs
 
     @staticmethod
@@ -162,11 +181,21 @@ class InferenceDeploymentManager:
         annotations = deployment.spec.template.metadata.annotations or {}
         return GpuPlacement(annotations.get(GPU_PLACEMENT_ANNOTATION, GpuPlacement.NONE.value))
 
+    @staticmethod
+    def deployment_pod_template_checksum(deployment: V1Deployment) -> str | None:
+        """The checksum of the inference template a deployment's pods were rendered from, if recorded."""
+        annotations = deployment.spec.template.metadata.annotations or {}
+        return annotations.get(POD_TEMPLATE_CHECKSUM_ANNOTATION)
+
     def pod_template_is_outdated(self, deployment: V1Deployment) -> bool:
-        """True if a deployment's pods run a different inference server, GPU sharing or GPU placement than
-        configured."""
+        """True if a deployment's pods were rendered from a different inference template than the current one,
+        or run a different inference server, GPU sharing or GPU placement than configured.
+
+        Deployments that predate the checksum annotation count as outdated.
+        """
         return (
-            self.deployment_inference_server(deployment) != configured_inference_server()
+            self.deployment_pod_template_checksum(deployment) != self._pod_template_checksum
+            or self.deployment_inference_server(deployment) != configured_inference_server()
             or self.deployment_gpu_sharing(deployment) != configured_gpu_sharing()
             or self.deployment_gpu_placement(deployment) != configured_gpu_placement()
         )
@@ -174,10 +203,11 @@ class InferenceDeploymentManager:
     def rerender_inference_deployment(self, detector_id: str, is_oodd: bool = False) -> None:
         """Replace a deployment's pod template with one rendered from the current template.
 
-        Model rollouts only patch an existing deployment, so its pods keep the inference server, GPU
-        sharing and GPU placement they were created with. Replacing the whole pod template moves them to
-        the configured ones without leaving the old settings' probes, ports, env, or volumes behind, and
-        the rolling update starts the new pod before it stops the old one.
+        Model rollouts only patch an existing deployment, so its pods keep the pod template they were
+        created with, including settings such as the inference server, GPU sharing and model instance
+        count. Replacing the whole pod template moves them to the current template without leaving the old
+        settings' probes, ports, env, or volumes behind, and the rolling update starts the new pod before it
+        stops the old one.
         """
         deployment_name = get_edge_inference_deployment_name(detector_id, is_oodd)
         deployment = next(

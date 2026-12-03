@@ -145,10 +145,10 @@ def _check_new_models_and_inference_deployments(
             deployment_manager.create_inference_deployment(detector_id=detector_id, is_oodd=True)
             deployment_created = True
 
-    # Model rollouts only patch an existing deployment, so after the configured inference server, GPU sharing or
-    # GPU placement changes (set by the chart from Helm values such as `inferenceServer` and `gpuSharing`), a
-    # detector's deployments keep the pod template they were created with until they are moved here. Moving them
-    # re-renders their pod templates, which also rolls out any new model.
+    # Model rollouts only patch an existing deployment, so after a Helm upgrade changes the inference pod template
+    # (for example `inferenceServer`, `gpuSharing`, `inferenceTag` or `inferenceDeployment.workers`), a detector's
+    # deployments keep the pod template they were created with until they are moved here. Moving them re-renders
+    # their pod templates, which also rolls out any new model.
     rerender = any(
         deployment is not None and deployment_manager.pod_template_is_outdated(deployment)
         for deployment in (edge_deployment, oodd_deployment)

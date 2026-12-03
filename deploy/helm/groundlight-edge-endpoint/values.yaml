@@ -184,7 +184,10 @@ modelUpdater:
   # kubelet before the updater sees it succeed.
   rolloutReadyTimeoutSeconds: 1800  # 30 min
 
-# inference pod (inferencemodel-*) behavior
+# inference pod (inferencemodel-*) behavior. After an upgrade that changes the inference pod template,
+# the model updater moves existing inference deployments to the new template one detector at a time.
+# Every `inferenceDeployment` value except `replicas` and `strategy` is part of that template, as
+# are top-level values such as `inferenceTag`, `inferenceServer`, `gpuSharing` and `logLevel`.
 inferenceDeployment:
   # Run inference pods with hostPID so pynvml can match PIDs against nvidia-smi for per-pod
   # VRAM reporting. Not allowed under the Pod Security "baseline" standard. Triton pods on GPU
@@ -207,12 +210,11 @@ inferenceDeployment:
   # small (2-4) on dense multi-detector edges. Tune empirically per device.
   cpuThreads: 4
   # Number of replicas per detector-specific inference Deployment. Applies to inference deployments
-  # created after the change; existing ones keep their value.
+  # created after the change; existing ones keep their value, including one set with `kubectl scale`.
   replicas: 1
   # Number of uvicorn worker processes per FastAPI inference pod, or of model instances per Triton
   # inference pod, spread across the node's GPUs. Raising it can improve GPU utilization under
-  # load. Applies to inference deployments created after the change; changing it alone doesn't
-  # reach existing ones until the model updater moves them to a new pod template.
+  # load.
   workers: 1
   # Size of the memory-backed /dev/shm Triton's Python backend uses to pass requests to the model.
   tritonShmSizeLimit: 256Mi
