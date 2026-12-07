@@ -86,6 +86,15 @@ edgeCompileEnabled: false
 # server one detector at a time.
 inferenceServer: "fastapi"
 
+# What Triton inference pods serve: "python", the pickled pipeline through Triton's Python backend, or
+# "tensorrt", the detector's TensorRT engine through an edge_pre -> TensorRT -> edge_post ensemble. A pod in
+# "tensorrt" mode serves python mode instead (and logs why) when the model version has no usable engine
+# artifacts (manifest.yaml, model.engine, model.engine.json) or no GPU is usable. "tensorrt" takes effect
+# only with inferenceServer "triton" on an x86_64 GPU device; anywhere else it renders as "python". After a
+# change, the model updater moves existing inference pods one detector at a time via the pod template
+# checksum.
+inferenceMode: "python"
+
 # How Triton inference pods share each GPU: "none", where the GPU time-slices between the pods' separate
 # CUDA contexts, or "mps", where one CUDA MPS daemon per node lets the kernels of every pod that joins run
 # side by side. "mps" takes effect only with inferenceServer "triton" on an x86_64 GPU device; anywhere

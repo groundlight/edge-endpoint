@@ -1,6 +1,7 @@
 {{- $server := include "groundlight-edge-endpoint.inferenceServer" . | fromJson }}
 {{- $sharing := include "groundlight-edge-endpoint.gpuSharingPodSettings" . | fromJson }}
 {{- $placement := include "groundlight-edge-endpoint.gpuPlacementPodSettings" . | fromJson }}
+{{- $mode := include "groundlight-edge-endpoint.inferenceMode" . }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -48,6 +49,9 @@ spec:
         groundlight.dev/inference-server: {{ $server.name | quote }}
         groundlight.dev/gpu-sharing: {{ include "groundlight-edge-endpoint.gpuSharing" . | quote }}
         groundlight.dev/gpu-placement: {{ include "groundlight-edge-endpoint.gpuPlacement" . | quote }}
+{{- if eq $mode "tensorrt" }}
+        groundlight.dev/inference-mode: "tensorrt"
+{{- end }}
     spec:
 {{- if (hasKey .Values.inferenceDeployment "hostPID" | ternary .Values.inferenceDeployment.hostPID true) }}
       hostPID: true  # Allows pynvml to match this process's PID against nvidia-smi PIDs for accurate per-pod VRAM reporting
@@ -108,6 +112,11 @@ spec:
           value: "{{ .Values.inferenceDeployment.cpuThreads }}"
         - name: OPENBLAS_NUM_THREADS
           value: "{{ .Values.inferenceDeployment.cpuThreads }}"
+{{- if eq $mode "tensorrt" }}
+        # Serve the TensorRT engine; the pod falls back to python mode, and logs why, without usable artifacts.
+        - name: INFERENCE_MODE
+          value: "tensorrt"
+{{- end }}
 {{- with $sharing.env }}
         {{- toYaml . | nindent 8 }}
 {{- end }}

@@ -385,6 +385,24 @@ busybox:1.36
 
 
 {{/*
+  The inference mode Triton pods actually get, from values.inferenceMode: "tensorrt" only for Triton pods on
+  GPU devices, otherwise "python". Triton already refuses to render for Jetson (see inferenceServer). An
+  unset value (a `--reuse-values` upgrade from a chart without inferenceMode) means "python".
+*/}}
+{{- define "groundlight-edge-endpoint.inferenceMode" -}}
+{{- $requested := .Values.inferenceMode | default "python" -}}
+{{- if not (has $requested (list "python" "tensorrt")) -}}
+  {{- fail (printf "inferenceMode must be \"python\" or \"tensorrt\", got %q" (toString $requested)) -}}
+{{- end -}}
+{{- $server := include "groundlight-edge-endpoint.inferenceServer" . | fromJson -}}
+{{- if and (eq $requested "tensorrt") (eq $server.name "triton") (eq .Values.inferenceFlavor "gpu") -}}
+tensorrt
+{{- else -}}
+python
+{{- end -}}
+{{- end -}}
+
+{{/*
   The GPU sharing inference pods actually get, from values.gpuSharing: "mps" only for Triton pods on
   GPU devices, otherwise "none". Triton already refuses to render for Jetson (see inferenceServer). An
   unset value (a `--reuse-values` upgrade from a chart without gpuSharing) means "none".

@@ -368,7 +368,7 @@ and the edge endpoint detects which server each pod runs, so detectors keep serv
 Setting the value back moves them back.
 
 The same happens after any upgrade that changes the inference pod template, such as a new `inferenceTag`
-or a change to `inferenceDeployment.workers` or `cpuThreads`.
+or a change to `inferenceDeployment.workers`, `cpuThreads`, or `inferenceMode`.
 - **How it's detected.** Each inference pod template records a checksum of the chart's inference template
   (`groundlight.dev/pod-template-checksum`). Every `helm upgrade` restarts the edge-endpoint pod, and its
   model updater then moves each detector whose checksum differs from the current template's.
@@ -382,6 +382,22 @@ or a change to `inferenceDeployment.workers` or `cpuThreads`.
   new model for a detector waits until the pass reaches it.
 - **Upgrading.** Deployments from a chart without the checksum count as outdated, so the first upgrade to a
   chart with it moves every detector once.
+
+`--set inferenceMode=tensorrt` makes Triton inference pods serve each detector's TensorRT engine
+through an `edge_pre -> TensorRT -> edge_post` ensemble instead of the pickled pipeline (the default,
+`inferenceMode=python`). The request and response are the same, so the edge endpoint needs no change.
+- **Where it applies.** Only with `inferenceServer=triton` on x86_64 GPU devices. Anywhere else
+  (FastAPI, `inferenceFlavor=cpu`, Jetson) it renders as `python` without failing.
+- **Artifacts.** The model version directory needs the detector's GLL `manifest.yaml`, `model.engine`
+  (built by the TensorRT version the Triton image pins, for this GPU) and `model.engine.json`. Until the
+  model updater downloads them, they are placed there by hand. A pod without usable artifacts, or without
+  a usable GPU, logs why and serves python mode.
+- **Rollout.** Changing `inferenceMode` changes the rendered inference pod template (and therefore
+  `groundlight.dev/pod-template-checksum`), so after `helm upgrade` the model updater moves existing
+  detector pods to the new mode one detector at a time.
+- **GPU.** In tensorrt mode `tritonserver` itself runs the engine, so it gets the pod's GPU and, with
+  `gpuSharing=mps`, joins MPS: a pod takes `inferenceDeployment.workers + 1` MPS client slots, all on one
+  GPU. See zuuul's `predictors/serving/README.md` ("Inference mode").
 
 `--set gpuSharing=mps` lets Triton inference pods share each GPU through CUDA MPS. Without it the GPU
 time-slices between the pods' separate CUDA contexts; with it their kernels run side by side.

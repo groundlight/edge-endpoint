@@ -32,3 +32,8 @@ NOTE: HTTP access is disabled. Only HTTPS is available on port {{ .Values.edgeEn
 NOTE: gpuSharing is "mps", but CUDA MPS only applies to Triton inference pods on x86_64 GPU devices
 (inferenceServer="triton", inferenceFlavor="gpu"). Inference pods on this device are time-sliced.
 {{- end }}
+{{- if and (eq (.Values.inferenceMode | default "python") "tensorrt") (eq (include "groundlight-edge-endpoint.inferenceMode" .) "python") }}
+
+NOTE: inferenceMode is "tensorrt", but it only applies to Triton inference pods on x86_64 GPU devices
+(inferenceServer="triton", inferenceFlavor="gpu"). Inference pods on this device serve python mode.
+{{- end }}
