@@ -52,6 +52,8 @@ ttl_cache_lock = threading.Lock()  # TTLCache is not thread-safe and is hit from
 
 MODEL_INTEGRITY_FILENAME = "model.integrity.json"
 
+CONFIDENCE_SIGNIFICANT_DIGITS = 4
+
 
 def verify_downloaded_buffer(model_info: ModelInfoBase, buffer: bytes | None) -> None:
     """Raise if cloud hash fields are missing or do not match the downloaded bytes."""
@@ -314,7 +316,12 @@ def parse_inference_response(response: dict, mode: ModeEnum) -> dict:
                 raise ValueError("Got more than one text prediction. This should not happen.")
             text = text_predictions[0]
 
-    output_dict = {"confidence": confidence, "label": label, "text": text, "rois": rois}
+    output_dict = {
+        "confidence": round(confidence, CONFIDENCE_SIGNIFICANT_DIGITS),
+        "label": label,
+        "text": text,
+        "rois": rois,
+    }
 
     return output_dict
 
