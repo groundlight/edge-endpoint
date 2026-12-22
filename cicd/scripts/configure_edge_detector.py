@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 DETECTOR_NAME = "g4-cicd-edge-test-cat"
 DETECTOR_QUERY = "Is this a cat?"
-SET_CONFIG_TIMEOUT_SEC = 900  # cold-start g4dn pulls a GPU inference image + downloads model from S3
+SET_CONFIG_TIMEOUT_SEC = 1500  # cold-start g4dn pulls ~30 GB GPU inference image + downloads model from S3
 
 
 def main() -> None:

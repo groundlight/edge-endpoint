@@ -397,7 +397,24 @@ through an `edge_pre -> TensorRT -> edge_post` ensemble instead of the pickled p
   detector pods to the new mode one detector at a time.
 - **GPU.** In tensorrt mode `tritonserver` itself runs the engine, so it gets the pod's GPU and, with
   `gpuSharing=mps`, joins MPS: a pod takes `inferenceDeployment.workers + 1` MPS client slots, all on one
-  GPU. See zuuul's `predictors/serving/README.md` ("Inference mode").
+  GPU (plus `tensorrt.postInstances` with `tensorrt.postDevice=cuda`). See zuuul's
+  `predictors/serving/README.md` ("Inference mode").
+- **Tuning.** The `tensorrt` values set the launcher's `GL_TENSORRT_*` variables on inference pods in
+  tensorrt mode. Leave a value `null` to keep the launcher's default.
+
+  | Value | Variable | Allowed | Launcher default |
+  |---|---|---|---|
+  | `tensorrt.postDevice` | `GL_TENSORRT_POST_DEVICE` | `cpu`, `cuda` | `cpu` |
+  | `tensorrt.postInstances` | `GL_TENSORRT_POST_INSTANCES` | integer from 1 to 999999999 | 1 |
+  | `tensorrt.postThreads` | `GL_TENSORRT_POST_THREADS` | integer from 1 to 999999999 | 2 |
+  | `tensorrt.engineQueueDelayUs` | `GL_TENSORRT_ENGINE_QUEUE_DELAY_US` | integer from 0 to 999999999 | 2000 |
+  | `tensorrt.postQueueDelayUs` | `GL_TENSORRT_POST_QUEUE_DELAY_US` | integer from 0 to 999999999 | 1000 |
+
+  An invalid value fails `helm install` / `helm upgrade`, in any mode. Where the mode resolves to `python`,
+  the values render nothing and NOTES says they have no effect. Changing one changes the inference pod
+  template, so the model updater moves existing detectors one at a time, as for `inferenceMode`.
+  `inferenceDeployment.extraEnvs`, where the chart has it, appends arbitrary env vars in every mode without
+  checks; if both set the same `GL_TENSORRT_*` name, the pod gets it twice and the later entry wins.
 
 `--set gpuSharing=mps` lets Triton inference pods share each GPU through CUDA MPS. Without it the GPU
 time-slices between the pods' separate CUDA contexts; with it their kernels run side by side.

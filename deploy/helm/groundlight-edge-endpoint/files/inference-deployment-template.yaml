@@ -2,6 +2,7 @@
 {{- $sharing := include "groundlight-edge-endpoint.gpuSharingPodSettings" . | fromJson }}
 {{- $placement := include "groundlight-edge-endpoint.gpuPlacementPodSettings" . | fromJson }}
 {{- $mode := include "groundlight-edge-endpoint.inferenceMode" . }}
+{{- $tensorrt := include "groundlight-edge-endpoint.tensorrtPodSettings" . | fromJson }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -116,6 +117,9 @@ spec:
         # Serve the TensorRT engine; the pod falls back to python mode, and logs why, without usable artifacts.
         - name: INFERENCE_MODE
           value: "tensorrt"
+{{- end }}
+{{- with $tensorrt.env }}
+        {{- toYaml . | nindent 8 }}
 {{- end }}
 {{- with $sharing.env }}
         {{- toYaml . | nindent 8 }}

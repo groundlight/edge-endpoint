@@ -95,6 +95,26 @@ inferenceServer: "fastapi"
 # checksum.
 inferenceMode: "python"
 
+# Tuning for Triton inference pods in tensorrt mode. Each value set here becomes the matching GL_TENSORRT_*
+# variable on inference pods whose inferenceMode resolves to "tensorrt"; in python mode they are ignored (and
+# NOTES says so). null leaves the launcher's default. Invalid values fail the render.
+tensorrt:
+  # Where edge_post runs: "cpu" (launcher default) or "cuda". CUDA edge_post instances are GPU processes,
+  # so with gpuSharing "mps" each one also takes an MPS client slot. GL_TENSORRT_POST_DEVICE.
+  postDevice: null
+  # edge_post model instances per pod, an integer from 1 to 999999999 (launcher default 1).
+  # GL_TENSORRT_POST_INSTANCES.
+  postInstances: null
+  # Threads per edge_post instance, an integer from 1 to 999999999 (launcher default 2).
+  # GL_TENSORRT_POST_THREADS.
+  postThreads: null
+  # Triton dynamic-batching queue delay for the engine, in microseconds, an integer from 0
+  # to 999999999 (launcher default 2000). GL_TENSORRT_ENGINE_QUEUE_DELAY_US.
+  engineQueueDelayUs: null
+  # Triton dynamic-batching queue delay for edge_post, in microseconds, an integer from 0
+  # to 999999999 (launcher default 1000). GL_TENSORRT_POST_QUEUE_DELAY_US.
+  postQueueDelayUs: null
+
 # How Triton inference pods share each GPU: "none", where the GPU time-slices between the pods' separate
 # CUDA contexts, or "mps", where one CUDA MPS daemon per node lets the kernels of every pod that joins run
 # side by side. "mps" takes effect only with inferenceServer "triton" on an x86_64 GPU device; anywhere

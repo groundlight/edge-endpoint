@@ -403,6 +403,67 @@ python
 {{- end -}}
 
 {{/*
+  An integer chart value as a decimal string, or a failed render naming the value. Takes (list name value
+  minimum). Numbers from values.yaml arrive as float64 and numbers from --set as int64; digit strings (from
+  --set-string or quoted YAML) are accepted too. Fractions, booleans, values below minimum and values above
+  999999999 fail. The nine-digit cap is checked before atoi, which returns 0 on overflow.
+*/}}
+{{- define "groundlight-edge-endpoint.intValue" -}}
+{{- $name := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- $minimum := index . 2 -}}
+{{- $text := "" -}}
+{{- if kindIs "float64" $value -}}
+  {{- if eq $value (float64 (int64 $value)) -}}
+    {{- $text = toString (int64 $value) -}}
+  {{- end -}}
+{{- else if or (kindIs "int" $value) (kindIs "int64" $value) (kindIs "string" $value) -}}
+  {{- $text = toString $value -}}
+{{- end -}}
+{{- if or (not (regexMatch "^[0-9]{1,9}$" $text)) (lt (atoi $text) $minimum) -}}
+  {{- fail (printf "%s must be an integer from %d to 999999999, got %s" $name $minimum (toJson $value)) -}}
+{{- end -}}
+{{- atoi $text | toString -}}
+{{- end -}}
+
+{{/*
+  TensorRT-mode tuning for inference pods, as JSON: "set" lists the tensorrt.* values that are set, and "env"
+  holds their GL_TENSORRT_* env vars, only when the resolved inferenceMode is "tensorrt". Set values are
+  validated in either mode. A missing tensorrt block (a `--reuse-values` upgrade from a chart without it)
+  sets nothing.
+*/}}
+{{- define "groundlight-edge-endpoint.tensorrtPodSettings" -}}
+{{- $values := .Values.tensorrt | default dict -}}
+{{- $set := list -}}
+{{- $env := list -}}
+{{- if not (kindIs "invalid" $values.postDevice) -}}
+  {{- if not (has $values.postDevice (list "cpu" "cuda")) -}}
+    {{- fail (printf "tensorrt.postDevice must be \"cpu\" or \"cuda\", got %s" (toJson $values.postDevice)) -}}
+  {{- end -}}
+  {{- $set = append $set "postDevice" -}}
+  {{- $env = append $env (dict "name" "GL_TENSORRT_POST_DEVICE" "value" $values.postDevice) -}}
+{{- end -}}
+{{- range list
+  (list "postInstances" "GL_TENSORRT_POST_INSTANCES" 1)
+  (list "postThreads" "GL_TENSORRT_POST_THREADS" 1)
+  (list "engineQueueDelayUs" "GL_TENSORRT_ENGINE_QUEUE_DELAY_US" 0)
+  (list "postQueueDelayUs" "GL_TENSORRT_POST_QUEUE_DELAY_US" 0)
+-}}
+  {{- $key := index . 0 -}}
+  {{- $value := index $values $key -}}
+  {{- if not (kindIs "invalid" $value) -}}
+    {{- $number := include "groundlight-edge-endpoint.intValue" (list (printf "tensorrt.%s" $key) $value (index . 2)) -}}
+    {{- $set = append $set $key -}}
+    {{- $env = append $env (dict "name" (index . 1) "value" $number) -}}
+  {{- end -}}
+{{- end -}}
+{{- if ne (include "groundlight-edge-endpoint.inferenceMode" .) "tensorrt" -}}
+  {{- $env = list -}}
+{{- end -}}
+{{- dict "set" $set "env" $env | toJson -}}
+{{- end -}}
+
+{{/*
   The GPU sharing inference pods actually get, from values.gpuSharing: "mps" only for Triton pods on
   GPU devices, otherwise "none". Triton already refuses to render for Jetson (see inferenceServer). An
   unset value (a `--reuse-values` upgrade from a chart without gpuSharing) means "none".

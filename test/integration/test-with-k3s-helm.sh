@@ -149,13 +149,15 @@ kubectl describe pod -l app=inferencemodel-primary-$DETECTOR_ID_WITH_DASHES -n $
 echo "Describing the inferencemodel pod (inferencemodel-oodd-$DETECTOR_ID_WITH_DASHES)..."
 kubectl describe pod -l app=inferencemodel-oodd-$DETECTOR_ID_WITH_DASHES -n $DEPLOYMENT_NAMESPACE
 
-# Run both rollout checks in parallel
-kubectl rollout status deployment/inferencemodel-primary-$DETECTOR_ID_WITH_DASHES \
-    -n $DEPLOYMENT_NAMESPACE --timeout=10m &
+# Run both readiness waits in parallel. Use `kubectl wait --for=condition=Available` rather than
+# `kubectl rollout status`, because `rollout status` aborts at Kubernetes' default 600s
+# progressDeadlineSeconds, which pulling the ~30 GB inference image can exceed on a CI runner.
+kubectl wait --for=condition=Available deployment/inferencemodel-primary-$DETECTOR_ID_WITH_DASHES \
+    -n $DEPLOYMENT_NAMESPACE --timeout=20m &
 primary_pid=$!
 
-kubectl rollout status deployment/inferencemodel-oodd-$DETECTOR_ID_WITH_DASHES \
-    -n $DEPLOYMENT_NAMESPACE --timeout=10m &
+kubectl wait --for=condition=Available deployment/inferencemodel-oodd-$DETECTOR_ID_WITH_DASHES \
+    -n $DEPLOYMENT_NAMESPACE --timeout=20m &
 oodd_pid=$!
 
 set +e  # Temporarily disable exit on error to wait for both background jobs to finish

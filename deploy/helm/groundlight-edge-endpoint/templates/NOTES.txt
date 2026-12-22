@@ -37,3 +37,10 @@ NOTE: gpuSharing is "mps", but CUDA MPS only applies to Triton inference pods on
 NOTE: inferenceMode is "tensorrt", but it only applies to Triton inference pods on x86_64 GPU devices
 (inferenceServer="triton", inferenceFlavor="gpu"). Inference pods on this device serve python mode.
 {{- end }}
+{{- $tensorrt := include "groundlight-edge-endpoint.tensorrtPodSettings" . | fromJson }}
+{{- if and $tensorrt.set (eq (include "groundlight-edge-endpoint.inferenceMode" .) "python") }}
+
+NOTE: tensorrt values are set ({{ join ", " $tensorrt.set }}), but inference pods on this device serve python mode,
+so they have no effect. They apply only with inferenceMode="tensorrt" on Triton inference pods on x86_64 GPU
+devices (inferenceServer="triton", inferenceFlavor="gpu").
+{{- end }}

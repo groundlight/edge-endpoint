@@ -41,12 +41,21 @@ jobs:
           df -h
 
       - name: Remove unwanted software (to free up space)
-        # Lots of stuff is installed by default on the github runners that we don't need.
-        # This is a hack to free up space, since we need more to run this test. If we start running
-        # out of space again, there are other things we can delete for more space.
-        # Removing android SDKs and tools should free up ~9 GB, and seems to take <15 seconds.
+        # Lots of stuff is installed by default on the github runners that we don't need, and the
+        # inference image is now ~30 GB unpacked (containerd also keeps its compressed layers), so
+        # with only Android removed the kubelet ran out of disk and evicted pods. Remove the other
+        # large toolchains too, keeping the cached Python that setup-python uses below.
         run: |
-          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/boost /usr/lib/jvm /usr/local/share/powershell \
+            /opt/az /opt/microsoft /opt/google /usr/local/julia*
+          if [ -d /opt/hostedtoolcache ]; then
+            sudo find /opt/hostedtoolcache -mindepth 1 -maxdepth 1 ! -name Python -exec rm -rf {} +
+          fi
+          sudo swapoff -a && sudo rm -f /swapfile /mnt/swapfile || true
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker system prune --all --force >/dev/null || true
+          fi
 
       - name: Report disk space after cleanup
         run: |
