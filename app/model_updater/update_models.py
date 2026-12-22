@@ -7,6 +7,7 @@ from app.core.edge_config_manager import EdgeConfigManager
 from app.core.edge_inference import EdgeInferenceManager, delete_old_model_versions
 from app.core.kubernetes_management import InferenceDeploymentManager
 from app.core.naming import get_edge_inference_deployment_name, get_edge_inference_model_name
+from app.core.tensorrt_engines import EngineDelivery
 from app.model_updater.prune import (
     prune_unconfigured_inference_resources,
     pruning_enabled,
@@ -86,7 +87,8 @@ def _prune_unconfigured_inference_resources(
 def _start_rollout(
     detector_id: str,
     deployment_manager: InferenceDeploymentManager,
-    separate_oodd_inference: bool,
+    primary: bool,
+    oodd: bool,
     rerender: bool,
 ) -> None:
     """Start rolling out a detector's inference deployments: re-render their pod templates, or patch in a new model."""
@@ -97,8 +99,9 @@ def _start_rollout(
         # Update inference deployment and rollout a new pod
         logger.info(f"Updating inference deployment for {detector_id}")
         start = deployment_manager.update_inference_deployment
-    start(detector_id=detector_id)
-    if separate_oodd_inference:
+    if primary:
+        start(detector_id=detector_id)
+    if oodd:
         start(detector_id=detector_id, is_oodd=True)
 
 
@@ -122,13 +125,10 @@ def _check_new_models_and_inference_deployments(
     :param separate_oodd_inference: whether or not to run inference separately for an OODD model
     """
     # Download and write new model to model repo on disk
-    new_model = edge_inference_manager.update_models_if_available(detector_id=detector_id)
+    new_models = edge_inference_manager.update_models_if_available(detector_id=detector_id)
 
     edge_deployment_name = get_edge_inference_deployment_name(detector_id)
     oodd_deployment_name = get_edge_inference_deployment_name(detector_id, is_oodd=True)
-    deployment_names = (
-        f"{edge_deployment_name} and {oodd_deployment_name}" if separate_oodd_inference else edge_deployment_name
-    )
 
     edge_deployment = deployment_manager.get_inference_deployment(deployment_name=edge_deployment_name)
     deployment_created = False
@@ -154,16 +154,34 @@ def _check_new_models_and_inference_deployments(
         for deployment in (edge_deployment, oodd_deployment)
     )
 
+    # A model version saved in an earlier cycle that never rolled out (the primary version is committed before the
+    # OODD save, which can fail) leaves the deployment's model-version annotation behind the repository.
+    primary_behind = edge_deployment is not None and deployment_manager.model_version_is_behind(
+        edge_deployment, detector_id
+    )
+    oodd_behind = oodd_deployment is not None and deployment_manager.model_version_is_behind(
+        oodd_deployment, detector_id, is_oodd=True
+    )
+
+    # Re-rendering moves both deployments; a new model version restarts only the deployment that serves it.
+    roll_primary = rerender or new_models.primary or primary_behind
+    roll_oodd = separate_oodd_inference and (rerender or new_models.oodd or oodd_behind)
+
     # Only need to roll out the deployment if there is a new model or a template change and the deployment wasn't
     # just created. Attempting to update a recently created deployment can result in a Kubernetes 409 exception,
     # so it's best to avoid this. During start up this step will be skipped because deployment_created = True,
     # which has the nice effect that inference pods will all come online right away, thus saving time. Subsequent
     # rollouts will become single-threaded in order to manage memory/CPU more wisely.
-    if (new_model or rerender) and not deployment_created:
+    if (roll_primary or roll_oodd) and not deployment_created:
+        rolling = [
+            name for name, roll in ((edge_deployment_name, roll_primary), (oodd_deployment_name, roll_oodd)) if roll
+        ]
+        deployment_names = " and ".join(rolling)
         _start_rollout(
             detector_id=detector_id,
             deployment_manager=deployment_manager,
-            separate_oodd_inference=separate_oodd_inference,
+            primary=roll_primary,
+            oodd=roll_oodd,
             rerender=rerender,
         )
 
@@ -172,10 +190,7 @@ def _check_new_models_and_inference_deployments(
         logger.info(f"Waiting for inference deployment(s) ({deployment_names}) to start")
         rollout_start_timeout = 10
         poll_start = time.time()
-        while deployment_manager.is_inference_deployment_rollout_complete(deployment_name=edge_deployment_name) or (
-            separate_oodd_inference
-            and deployment_manager.is_inference_deployment_rollout_complete(deployment_name=oodd_deployment_name)
-        ):
+        while any(deployment_manager.is_inference_deployment_rollout_complete(deployment_name=n) for n in rolling):
             time.sleep(0.5)
             if time.time() - poll_start > rollout_start_timeout:
                 raise TimeoutError(f"Inference deployment(s) ({deployment_names}) did not start within time limit")
@@ -183,10 +198,7 @@ def _check_new_models_and_inference_deployments(
         # Poll until the rollout completes
         logger.info(f"Waiting for inference deployment(s) ({deployment_names}) to complete")
         poll_start = time.time()
-        while not deployment_manager.is_inference_deployment_rollout_complete(deployment_name=edge_deployment_name) or (
-            separate_oodd_inference
-            and not deployment_manager.is_inference_deployment_rollout_complete(deployment_name=oodd_deployment_name)
-        ):
+        while not all(deployment_manager.is_inference_deployment_rollout_complete(deployment_name=n) for n in rolling):
             time.sleep(5)
             if time.time() - poll_start > ROLLOUT_READY_TIMEOUT_S:
                 raise TimeoutError(
@@ -197,7 +209,7 @@ def _check_new_models_and_inference_deployments(
         # Now that we have successfully rolled out new model versions, we can clean up our model repository a bit.
         # To be a bit conservative, we keep the current model version as well as the version before that. Older
         # versions of the model for the current detector_id will be removed from disk.
-        if new_model:
+        if new_models or primary_behind or oodd_behind:
             logger.info(f"Cleaning up old model versions for {detector_id}")
             delete_old_model_versions(
                 detector_id, repository_root=edge_inference_manager.MODEL_REPOSITORY, num_to_keep=2
@@ -344,7 +356,7 @@ if __name__ == "__main__":
     logger.info("Starting model updater.")
 
     logger.info("Creating edge inference manager, deployment manager, and database manager.")
-    edge_inference_manager = EdgeInferenceManager(verbose=True)
+    edge_inference_manager = EdgeInferenceManager(verbose=True, engine_delivery=EngineDelivery.from_env())
     deployment_manager = InferenceDeploymentManager()
     logger.info(
         f"Pruning inference deployments for detectors missing from the active edge config is "

@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Optional
 
 import requests
@@ -40,6 +41,7 @@ from app.core.naming import (
     get_primary_edge_model_dir,
 )
 from app.core.speedmon import SpeedMonitor
+from app.core.tensorrt_engines import ENGINE_FILES, EngineDelivery, EngineInfo, engine_build_key_on_disk
 from app.core.utils import ModelInfoBase, ModelInfoWithBinary, parse_model_info
 from app.profiling.context import get_current_span, get_current_tracer, trace_span
 
@@ -51,6 +53,17 @@ ttl_cache = TTLCache(maxsize=128, ttl=5)
 ttl_cache_lock = threading.Lock()  # TTLCache is not thread-safe and is hit from many probe/inference threads
 
 MODEL_INTEGRITY_FILENAME = "model.integrity.json"
+
+
+@dataclass(frozen=True)
+class ModelUpdates:
+    """Which of a detector's models got a new version in the model repository."""
+
+    primary: bool = False
+    oodd: bool = False
+
+    def __bool__(self) -> bool:
+        return self.primary or self.oodd
 
 
 def verify_downloaded_buffer(model_info: ModelInfoBase, buffer: bytes | None) -> None:
@@ -329,11 +342,14 @@ class EdgeInferenceManager:
         self,
         verbose: bool = False,
         separate_oodd_inference: bool = True,
+        engine_delivery: EngineDelivery | None = None,
     ) -> None:
-        """Create the inference helper for this worker process."""
+        """Create the inference helper for this worker process. The model updater passes `engine_delivery` in
+        tensorrt mode, so that primary model versions also get the detector's TensorRT engine once it's built."""
         self.verbose = verbose
         self.speedmon = SpeedMonitor()
         self.separate_oodd_inference = separate_oodd_inference
+        self.engine_delivery = engine_delivery
 
     @trace_span
     def inference_is_available(self, detector_id: str) -> bool:
@@ -425,12 +441,14 @@ class EdgeInferenceManager:
         logger.info(f"Recent-average FPS for {detector_id=}: {fps:.2f}")
         return output_dict
 
-    def update_models_if_available(self, detector_id: str) -> bool:
+    def update_models_if_available(self, detector_id: str) -> ModelUpdates:
         """
         Request a new model from Groundlight. If there is a new model available for primary or OODD
-        inference, download it and write it to the model repository as a new version.
+        inference, download it and write it to the model repository as a new version. With engine delivery,
+        a primary model version also gets the detector's TensorRT engine once it is ready, and a ready engine
+        that isn't on disk yet is itself a new primary version (with the same model.buf).
 
-        Returns True if a new model was downloaded and saved, False otherwise.
+        Returns which models got a new version.
         """
         logger.debug(f"Checking if there are new models available for {detector_id}")
 
@@ -438,7 +456,13 @@ class EdgeInferenceManager:
 
         primary_version = get_current_model_version(self.MODEL_REPOSITORY, detector_id)
         primary_edge_model_dir = get_primary_edge_model_dir(self.MODEL_REPOSITORY, detector_id)
-        update_primary_model = should_update(edge_model_info, primary_edge_model_dir, primary_version)
+        engine = self._ready_primary_engine(detector_id, edge_model_info, primary_edge_model_dir, primary_version)
+        update_primary_model = should_update(
+            edge_model_info,
+            primary_edge_model_dir,
+            primary_version,
+            ready_engine_build_key=engine.build_key if engine else None,
+        )
 
         if self.separate_oodd_inference:
             oodd_version = get_current_model_version(self.MODEL_REPOSITORY, detector_id, is_oodd=True)
@@ -447,20 +471,61 @@ class EdgeInferenceManager:
         else:
             update_oodd_model = False
 
-        if not update_primary_model and not update_oodd_model:
-            logger.debug(f"No new models available for {detector_id}")
-            return False
+        engine_dir = None
+        try:
+            if update_primary_model and engine is not None and self.engine_delivery is not None:
+                os.makedirs(primary_edge_model_dir, exist_ok=True)
+                engine_dir = self.engine_delivery.download(engine, primary_edge_model_dir)
+                if engine_dir is None and binary_on_disk(edge_model_info, primary_edge_model_dir, primary_version):
+                    # The engine was the only thing new for the primary model.
+                    update_primary_model = False
 
-        logger.info(f"At least one new model is available for {detector_id}, saving models to repository.")
-        save_models_to_repository(
-            detector_id=detector_id,
-            edge_model_buffer=get_model_buffer(edge_model_info) if update_primary_model else None,
-            edge_model_info=edge_model_info if update_primary_model else None,
-            oodd_model_buffer=get_model_buffer(oodd_model_info) if update_oodd_model else None,
-            oodd_model_info=oodd_model_info if update_oodd_model else None,
-            repository_root=self.MODEL_REPOSITORY,
-        )
-        return True
+            if not update_primary_model and not update_oodd_model:
+                logger.debug(f"No new models available for {detector_id}")
+                return ModelUpdates()
+
+            logger.info(f"At least one new model is available for {detector_id}, saving models to repository.")
+            edge_model_buffer = None
+            if update_primary_model:
+                edge_model_buffer = reusable_model_buffer(
+                    edge_model_info, primary_edge_model_dir, primary_version
+                ) or get_model_buffer(edge_model_info)
+            save_models_to_repository(
+                detector_id=detector_id,
+                edge_model_buffer=edge_model_buffer,
+                edge_model_info=edge_model_info if update_primary_model else None,
+                oodd_model_buffer=get_model_buffer(oodd_model_info) if update_oodd_model else None,
+                oodd_model_info=oodd_model_info if update_oodd_model else None,
+                repository_root=self.MODEL_REPOSITORY,
+                edge_engine_dir=engine_dir if update_primary_model else None,
+            )
+        finally:
+            if engine_dir is not None:
+                shutil.rmtree(engine_dir, ignore_errors=True)
+        return ModelUpdates(primary=update_primary_model, oodd=update_oodd_model)
+
+    def _ready_primary_engine(
+        self, detector_id: str, model_info: ModelInfoBase, model_dir: str, version: Optional[int]
+    ) -> EngineInfo | None:
+        """The detector's TensorRT engine build, once it's ready to download for this device. Never raises.
+
+        The engine already staged for this binary (if any) is passed along, so a detector that has its engine isn't
+        polled on every refresh cycle.
+        """
+        if self.engine_delivery is None or not isinstance(model_info, ModelInfoWithBinary):
+            return None
+        try:
+            current_engine_build_key = None
+            if version is not None and binary_on_disk(model_info, model_dir, version):
+                current_engine_build_key = engine_build_key_on_disk(os.path.join(model_dir, str(version)))
+            if current_engine_build_key is None:
+                return self.engine_delivery.ready_engine(detector_id, model_info.model_binary_id)
+            return self.engine_delivery.ready_engine(
+                detector_id, model_info.model_binary_id, current_engine_build_key=current_engine_build_key
+            )
+        except Exception:
+            logger.error(f"Checking the TensorRT engine for {detector_id} failed", exc_info=True)
+            return None
 
     @trace_span
     def try_reserve_escalation(self, detector_id: str, edge_config: EdgeEndpointConfig) -> bool:
@@ -520,6 +585,29 @@ def get_model_buffer(model_info: ModelInfoBase) -> bytes | None:
     return model_buffer
 
 
+def binary_on_disk(model_info: ModelInfoBase, model_dir: str, version: Optional[int]) -> bool:
+    """Whether the current model version already holds `model_info`'s binary."""
+    return (
+        version is not None
+        and isinstance(model_info, ModelInfoWithBinary)
+        and get_current_model_ksuid(model_dir, version) == model_info.model_binary_id
+    )
+
+
+def reusable_model_buffer(model_info: ModelInfoBase, model_dir: str, version: Optional[int]) -> bytes | None:
+    """The current version's model.buf, when it is `model_info`'s binary and still matches the cloud digest."""
+    if not isinstance(model_info, ModelInfoWithBinary) or not binary_on_disk(model_info, model_dir, version):
+        return None
+    try:
+        with open(os.path.join(model_dir, str(version), "model.buf"), "rb") as f:
+            buffer = f.read()
+        verify_downloaded_buffer(model_info, buffer)
+    except (OSError, RuntimeError) as e:
+        logger.warning(f"Downloading {model_info.model_binary_id} again instead of reusing version {version}: {e}")
+        return None
+    return buffer
+
+
 def get_object_using_presigned_url(presigned_url: str) -> bytes:
     response = requests.get(presigned_url, timeout=10)
     if response.status_code == status.HTTP_200_OK:
@@ -535,9 +623,12 @@ def save_models_to_repository(
     oodd_model_buffer: Optional[bytes],
     oodd_model_info: Optional[ModelInfoBase],
     repository_root: str,
+    edge_engine_dir: Optional[str] = None,
 ) -> None:
     """
     Make new version-directory for the model and save the new version of the model and pipeline config to it.
+    `edge_engine_dir` holds a verified TensorRT engine's files (see app.core.tensorrt_engines.ENGINE_FILES), which
+    are moved into the new primary version.
     Old model repository directory structure:
     ```
     <model-repository-path>/
@@ -563,7 +654,9 @@ def save_models_to_repository(
         os.makedirs(edge_model_dir, exist_ok=True)
         old_primary_model_version = get_current_model_version(repository_root, detector_id)
         new_primary_model_version = 1 if old_primary_model_version is None else old_primary_model_version + 1
-        save_model_to_repository(edge_model_buffer, edge_model_info, edge_model_dir, new_primary_model_version)
+        save_model_to_repository(
+            edge_model_buffer, edge_model_info, edge_model_dir, new_primary_model_version, engine_dir=edge_engine_dir
+        )
 
     if oodd_model_info:
         oodd_model_dir = get_oodd_model_dir(repository_root, detector_id)
@@ -574,9 +667,14 @@ def save_models_to_repository(
 
 
 def save_model_to_repository(
-    model_buffer: bytes, model_info: ModelInfoBase, model_dir: str, model_version: int
+    model_buffer: bytes,
+    model_info: ModelInfoBase,
+    model_dir: str,
+    model_version: int,
+    engine_dir: Optional[str] = None,
 ) -> None:
-    """Write a model version directory atomically, including the integrity sidecar."""
+    """Write a model version directory atomically, including the integrity sidecar and, from `engine_dir` (on the
+    same filesystem), a TensorRT engine's files."""
     dest_dir = os.path.join(model_dir, str(model_version))
     if os.path.exists(dest_dir):
         raise RuntimeError(f"Model version directory already exists: {dest_dir}")
@@ -610,6 +708,10 @@ def save_model_to_repository(
                         f,
                     )
 
+        if engine_dir is not None:
+            for name in ENGINE_FILES:
+                os.replace(os.path.join(engine_dir, name), os.path.join(staging_dir, name))
+
         os.rename(staging_dir, dest_dir)
     except Exception:
         if os.path.exists(staging_dir):
@@ -619,11 +721,19 @@ def save_model_to_repository(
     logger.info(
         f"Wrote new model version {model_version} to {model_dir}"
         + (f" with model binary id {model_info.model_binary_id}" if isinstance(model_info, ModelInfoWithBinary) else "")
+        + (f" and TensorRT engine build {engine_build_key_on_disk(dest_dir)}" if engine_dir is not None else "")
     )
 
 
-def should_update(model_info: ModelInfoBase, model_dir: str, version: Optional[int]) -> bool:
-    """Determines if the model needs to be updated based on the received and current model info."""
+def should_update(
+    model_info: ModelInfoBase,
+    model_dir: str,
+    version: Optional[int],
+    ready_engine_build_key: Optional[str] = None,
+) -> bool:
+    """Determines if the model needs to be updated based on the received and current model info. With
+    `ready_engine_build_key` (a TensorRT engine ready to download for the binary), the current version also needs
+    that engine on disk."""
     if version is None:
         logger.info(f"No current model version found in {model_dir}, updating model")
         return True
@@ -631,6 +741,14 @@ def should_update(model_info: ModelInfoBase, model_dir: str, version: Optional[i
     if isinstance(model_info, ModelInfoWithBinary):
         edge_binary_ksuid = get_current_model_ksuid(model_dir, version)
         if edge_binary_ksuid and model_info.model_binary_id == edge_binary_ksuid:
+            if ready_engine_build_key is not None:
+                on_disk = engine_build_key_on_disk(os.path.join(model_dir, str(version)))
+                if on_disk != ready_engine_build_key:
+                    logger.info(
+                        f"TensorRT engine build {ready_engine_build_key} is ready for {model_info.model_binary_id} "
+                        f"in {model_dir} (on disk: {on_disk}), updating model"
+                    )
+                    return True
             logger.debug(
                 f"The edge binary in {model_dir} is the same as the cloud binary ({model_info.model_binary_id}), no update needed."
             )

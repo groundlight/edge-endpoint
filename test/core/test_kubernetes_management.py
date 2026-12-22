@@ -263,6 +263,29 @@ class TestPodTemplateIsOutdated:
         assert upgraded.pod_template_is_outdated(deployment) is True
 
 
+class TestModelVersionIsBehind:
+    @pytest.mark.parametrize(
+        "annotations, on_disk, behind",
+        [
+            ({"groundlight.dev/model-version": "3"}, 3, False),
+            ({"groundlight.dev/model-version": "2"}, 3, True),
+            ({"groundlight.dev/model-version": "None"}, 1, True),
+            ({"groundlight.dev/model-version": "None"}, None, False),
+            ({}, 3, False),  # Not recorded: nothing to compare.
+            (None, 3, False),
+        ],
+    )
+    def test_compares_the_model_version_annotation_with_the_repository(self, annotations, on_disk, behind):
+        mgr = _make_manager()
+        with patch("app.core.kubernetes_management.get_current_model_version", return_value=on_disk) as current:
+            assert mgr.model_version_is_behind(_deployment_with_annotations(annotations), "det_x", is_oodd=True) is (
+                behind
+            )
+        if annotations:
+            assert current.call_args.args[1:] == ("det_x",)
+            assert current.call_args.kwargs == {"is_oodd": True}
+
+
 class TestPodTemplateChecksum:
     def test_changes_with_the_pod_template(self):
         from app.core.kubernetes_management import pod_template_checksum

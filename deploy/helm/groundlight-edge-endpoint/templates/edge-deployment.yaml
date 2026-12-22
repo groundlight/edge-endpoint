@@ -402,6 +402,12 @@ spec:
           value: {{ include "groundlight-edge-endpoint.gpuSharing" . | quote }}
         - name: GPU_PLACEMENT
           value: {{ include "groundlight-edge-endpoint.gpuPlacement" . | quote }}
+        # In tensorrt mode the updater also requests, downloads and verifies each detector's TensorRT engine.
+        - name: INFERENCE_MODE
+          value: {{ include "groundlight-edge-endpoint.inferenceMode" . | quote }}
+{{- with (include "groundlight-edge-endpoint.tensorrtEngineRequestSettings" . | fromJson).env }}
+        {{- toYaml . | nindent 8 }}
+{{- end }}
         - name: ROLLOUT_READY_TIMEOUT_S
           value: "{{ .Values.modelUpdater.rolloutReadyTimeoutSeconds }}"
         # While true, inference deployments for detectors missing from the active edge config are deleted.

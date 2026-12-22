@@ -464,6 +464,40 @@ python
 {{- end -}}
 
 {{/*
+  The model updater's engine request settings, as JSON: "env" holds GL_TENSORRT_ENGINE_* for the batch profile and,
+  when set, the precision, only when the resolved inferenceMode is "tensorrt". The values are validated in either
+  mode. Missing values (a `--reuse-values` upgrade from a chart without them) mean the chart defaults.
+*/}}
+{{- define "groundlight-edge-endpoint.tensorrtEngineRequestSettings" -}}
+{{- $values := .Values.tensorrt | default dict -}}
+{{- $batch := index $values "engineBatch" | default dict -}}
+{{- $opt := index $batch "opt" -}}
+{{- if kindIs "invalid" $opt -}}{{- $opt = 4 -}}{{- end -}}
+{{- $max := index $batch "max" -}}
+{{- if kindIs "invalid" $max -}}{{- $max = 8 -}}{{- end -}}
+{{- $optText := include "groundlight-edge-endpoint.intValue" (list "tensorrt.engineBatch.opt" $opt 1) -}}
+{{- $maxText := include "groundlight-edge-endpoint.intValue" (list "tensorrt.engineBatch.max" $max 1) -}}
+{{- if or (gt (atoi $optText) (atoi $maxText)) (gt (atoi $maxText) 256) -}}
+  {{- fail (printf "tensorrt.engineBatch must satisfy 1 <= opt <= max <= 256, got opt=%s max=%s" $optText $maxText) -}}
+{{- end -}}
+{{- $env := list
+  (dict "name" "GL_TENSORRT_ENGINE_OPT_BATCH_SIZE" "value" $optText)
+  (dict "name" "GL_TENSORRT_ENGINE_MAX_BATCH_SIZE" "value" $maxText)
+-}}
+{{- $precision := index $values "enginePrecision" -}}
+{{- if not (kindIs "invalid" $precision) -}}
+  {{- if not (has $precision (list "fp16" "fp32")) -}}
+    {{- fail (printf "tensorrt.enginePrecision must be \"fp16\", \"fp32\" or null, got %s" (toJson $precision)) -}}
+  {{- end -}}
+  {{- $env = append $env (dict "name" "GL_TENSORRT_ENGINE_PRECISION" "value" $precision) -}}
+{{- end -}}
+{{- if ne (include "groundlight-edge-endpoint.inferenceMode" .) "tensorrt" -}}
+  {{- $env = list -}}
+{{- end -}}
+{{- dict "env" $env | toJson -}}
+{{- end -}}
+
+{{/*
   The GPU sharing inference pods actually get, from values.gpuSharing: "mps" only for Triton pods on
   GPU devices, otherwise "none". Triton already refuses to render for Jetson (see inferenceServer). An
   unset value (a `--reuse-values` upgrade from a chart without gpuSharing) means "none".

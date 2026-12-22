@@ -114,6 +114,19 @@ tensorrt:
   # Triton dynamic-batching queue delay for edge_post, in microseconds, an integer from 0
   # to 999999999 (launcher default 1000). GL_TENSORRT_POST_QUEUE_DELAY_US.
   postQueueDelayUs: null
+  # The rest configure the engines the model updater requests from the cloud for each detector in tensorrt
+  # mode; they're set on the model updater only.
+  # Batch profile of the requested engines (min is always 1); the inference pod sets Triton's max_batch_size
+  # from the engine. Devices with the same profile share one engine build. Changing it requests new engines,
+  # and each detector moves to its new engine once it's built. Needs 1 <= opt <= max <= 256.
+  # GL_TENSORRT_ENGINE_OPT_BATCH_SIZE / GL_TENSORRT_ENGINE_MAX_BATCH_SIZE.
+  engineBatch:
+    opt: 4
+    max: 8
+  # Precision of the requested engines: "fp16", "fp32", or null for the server's default for the detector's
+  # architecture. The server refuses a precision the architecture doesn't support; the detector then keeps
+  # serving python mode. GL_TENSORRT_ENGINE_PRECISION.
+  enginePrecision: null
 
 # How Triton inference pods share each GPU: "none", where the GPU time-slices between the pods' separate
 # CUDA contexts, or "mps", where one CUDA MPS daemon per node lets the kernels of every pod that joins run

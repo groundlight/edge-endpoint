@@ -30,6 +30,8 @@ INFERENCE_SERVER_APP_LABEL = "inference-server"
 DETECTOR_ID_ANNOTATION = "groundlight.dev/detector-id"
 # Pod template annotation recording the checksum of the inference template a deployment's pods were rendered from.
 POD_TEMPLATE_CHECKSUM_ANNOTATION = "groundlight.dev/pod-template-checksum"
+# Pod template annotation recording the model version a deployment's pods were rolled out for.
+MODEL_VERSION_ANNOTATION = "groundlight.dev/model-version"
 
 
 def pod_template_checksum(inference_template: str) -> str:
@@ -54,7 +56,7 @@ class InferenceDeploymentManager:
         """Populate standard runtime annotations for inference pods."""
         ann[DETECTOR_ID_ANNOTATION] = detector_id
         ann["groundlight.dev/model-name"] = get_edge_inference_model_name(detector_id, is_oodd)
-        ann["groundlight.dev/model-version"] = str(model_version)
+        ann[MODEL_VERSION_ANNOTATION] = str(model_version)
 
     def _annotate_pod_template(self, doc: dict, detector_id: str, is_oodd: bool, model_version: int | None) -> None:
         """Ensure the Pod template has an annotations map and set runtime values on it."""
@@ -199,6 +201,23 @@ class InferenceDeploymentManager:
             or self.deployment_gpu_sharing(deployment) != configured_gpu_sharing()
             or self.deployment_gpu_placement(deployment) != configured_gpu_placement()
         )
+
+    @staticmethod
+    def deployment_model_version(deployment: V1Deployment) -> str | None:
+        """The model version a deployment's pods were rolled out for, if recorded."""
+        annotations = deployment.spec.template.metadata.annotations or {}
+        return annotations.get(MODEL_VERSION_ANNOTATION)
+
+    def model_version_is_behind(self, deployment: V1Deployment, detector_id: str, is_oodd: bool = False) -> bool:
+        """True if a deployment was rolled out for a different model version than the current one on disk.
+
+        A version saved without a rollout, such as a primary version committed before its OODD save failed, is
+        caught here on the next cycle. Deployments without the annotation don't count as behind.
+        """
+        recorded = self.deployment_model_version(deployment)
+        if recorded is None:
+            return False
+        return recorded != str(get_current_model_version(MODEL_REPOSITORY_PATH, detector_id, is_oodd=is_oodd))
 
     def rerender_inference_deployment(self, detector_id: str, is_oodd: bool = False) -> None:
         """Replace a deployment's pod template with one rendered from the current template.

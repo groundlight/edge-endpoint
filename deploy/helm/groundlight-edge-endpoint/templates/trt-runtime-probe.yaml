@@ -1,0 +1,85 @@
+{{- if eq (include "groundlight-edge-endpoint.inferenceMode" .) "tensorrt" }}
+{{- /*
+  Writes the node's TensorRT runtime (GPU compute capability, the Triton image's GL_TENSORRT_VERSION) to the PVC
+  for the model updater, which requests engines for it. A plain Job rather than a hook, so `helm install` never
+  waits for the Triton image to pull. cleanup-old-jobs deletes it before each upgrade, and Helm then creates it
+  again, so every upgrade probes again.
+*/}}
+{{- $image := printf "%s/gl-edge-inference:%s-triton" (include "groundlight-edge-endpoint.ecrRegistry" .) (include "groundlight-edge-endpoint.inferenceTag" .) }}
+{{- $script := .Files.Get "files/trt_runtime_probe.py" }}
+{{- $regCredsEnabled := true }}
+{{- if hasKey .Values "registryCredentials" }}
+  {{- if hasKey .Values.registryCredentials "enabled" }}
+    {{- $regCredsEnabled = .Values.registryCredentials.enabled }}
+  {{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "groundlight-edge-endpoint.fullname" . }}-trt-runtime-probe
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "groundlight-edge-endpoint.labels" . | nindent 4 }}
+data:
+  trt_runtime_probe.py: |-
+{{ $script | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # A Job's pod template can't change, so the name follows the image and script.
+  name: {{ include "groundlight-edge-endpoint.fullname" . }}-trt-runtime-probe-{{ printf "%s\n%s" $image $script | sha256sum | trunc 8 }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: trt-runtime-probe
+    {{- include "groundlight-edge-endpoint.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: trt-runtime-probe
+    spec:
+      restartPolicy: Never
+{{- if (hasKey .Values "nvidiaRuntimeClass" | ternary .Values.nvidiaRuntimeClass true) }}
+      runtimeClassName: nvidia
+{{- end }}
+      nodeSelector:
+        kubernetes.io/arch: amd64
+{{- if $regCredsEnabled }}
+      imagePullSecrets:
+      - name: registry-credentials
+{{- end }}
+{{- with .Values.inferenceDeployment.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+      containers:
+      - name: trt-runtime-probe
+        image: {{ $image }}
+        imagePullPolicy: "{{ include "groundlight-edge-endpoint.inferencePullPolicy" . }}"
+        command: ["python", "/opt/groundlight/trt-runtime-probe/trt_runtime_probe.py", "/opt/groundlight/edge/serving/model-repo/.trt-runtime.json"]
+        env:
+        - name: NVIDIA_VISIBLE_DEVICES
+          value: all
+        - name: NVIDIA_DRIVER_CAPABILITIES
+          value: compute,utility
+{{- with .Values.inferenceDeployment.resources }}
+        # The same scheduling as inference pods on shared clusters, where the probe must land on a GPU node.
+        resources:
+          {{- toYaml . | nindent 10 }}
+{{- end }}
+        volumeMounts:
+        - name: edge-endpoint-persistent-volume
+          mountPath: /opt/groundlight/edge/serving/model-repo
+        - name: trt-runtime-probe
+          mountPath: /opt/groundlight/trt-runtime-probe
+          readOnly: true
+      volumes:
+      - name: edge-endpoint-persistent-volume
+        persistentVolumeClaim:
+          claimName: edge-endpoint-pvc
+      - name: trt-runtime-probe
+        configMap:
+          name: {{ include "groundlight-edge-endpoint.fullname" . }}-trt-runtime-probe
+{{- end }}

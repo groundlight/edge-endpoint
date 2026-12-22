@@ -30,6 +30,7 @@ test-helm-template:  ## Render-time assertions for the Helm chart (no cluster)
 	test/helm/test_inference_server.sh
 	test/helm/test_inference_mode.sh
 	test/helm/test_tensorrt_settings.sh
+	test/helm/test_tensorrt_engine_delivery.sh
 	test/helm/test_gpu_sharing.sh
 	test/helm/test_gpu_placement.sh
 	test/helm/test_worker_settings.sh

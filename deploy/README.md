@@ -389,9 +389,35 @@ through an `edge_pre -> TensorRT -> edge_post` ensemble instead of the pickled p
 - **Where it applies.** Only with `inferenceServer=triton` on x86_64 GPU devices. Anywhere else
   (FastAPI, `inferenceFlavor=cpu`, Jetson) it renders as `python` without failing.
 - **Artifacts.** The model version directory needs the detector's GLL `manifest.yaml`, `model.engine`
-  (built by the TensorRT version the Triton image pins, for this GPU) and `model.engine.json`. Until the
-  model updater downloads them, they are placed there by hand. A pod without usable artifacts, or without
-  a usable GPU, logs why and serves python mode.
+  (built by the TensorRT version the Triton image pins, for this GPU) and `model.engine.json`. A pod
+  without usable artifacts, or without a usable GPU, logs why and serves python mode.
+- **Engines from the cloud.** In tensorrt mode the model updater gets each detector's engine from the
+  cloud's gll-engine endpoint (same API token and base URL as model downloads; the account needs edge model
+  download enabled).
+  - A `trt-runtime-probe` Job on the Triton image writes the node's GPU compute capability and the image's
+    `GL_TENSORRT_VERSION` to `.trt-runtime.json` at the PVC root. It runs after every install and upgrade.
+    Without the file (for example, a Triton image older than the variable), the updater requests nothing and
+    every detector serves python mode.
+  - The probe copies the inference pods' resources. Edge devices set no GPU limits, so it runs alongside the
+    inference pods. With `values-eks.yaml` it requests `nvidia.com/gpu: 1` and stays Pending while the
+    inference pods hold every GPU, so tensorrt mode on EKS isn't supported yet.
+  - Each refresh cycle, for each detector's primary model (never OODD), the updater asks for the engine
+    matching the current binary, the device, `tensorrt.engineBatch` and `tensorrt.enginePrecision`. It
+    requests a build when none has been requested or the last build failed (at most once an hour per build;
+    a failure is logged once), and serves python mode meanwhile. Once the build has succeeded, it checks the sidecar (binary, contract version, exact TensorRT
+    version, compute capability), downloads the manifest and engine, verifies their digests and size, and
+    writes them with `model.buf` and `engine_build_key.txt` into a new model version, which rolls only the
+    primary pod. A pod whose `groundlight.dev/model-version` annotation is behind the version on disk (for
+    example, after an OODD save failed once the primary version was written) rolls on the next cycle.
+  - The server refusing (`precision_not_supported`, `pipeline_not_supported`, edge model download not
+    enabled, a TensorRT mismatch) is logged once per model binary, and the detector keeps serving what it
+    serves. A refusal holds for the runtime it was given, so a new `.trt-runtime.json` asks again. When the
+    environment builds no engines for the device (`engine_builder_not_configured`), the updater asks again
+    only every 15 minutes to 4 hours; other request failures back off from 2 to 30 minutes per detector. Both
+    keep growing until a whole request step (including any build request) succeeds. A download or verification failure keeps the
+    current version and is retried after 10 minutes, backing off to 6 hours.
+  - Changing `tensorrt.engineBatch` or `tensorrt.enginePrecision` requests new engines, and each detector
+    rolls once its new engine is ready.
 - **Rollout.** Changing `inferenceMode` changes the rendered inference pod template (and therefore
   `groundlight.dev/pod-template-checksum`), so after `helm upgrade` the model updater moves existing
   detector pods to the new mode one detector at a time.
@@ -415,6 +441,12 @@ through an `edge_pre -> TensorRT -> edge_post` ensemble instead of the pickled p
   template, so the model updater moves existing detectors one at a time, as for `inferenceMode`.
   `inferenceDeployment.extraEnvs`, where the chart has it, appends arbitrary env vars in every mode without
   checks; if both set the same `GL_TENSORRT_*` name, the pod gets it twice and the later entry wins.
+
+  `tensorrt.engineBatch` (`opt`/`max`, default 4/8, `1 <= opt <= max <= 256`) and `tensorrt.enginePrecision`
+  (`fp16`, `fp32`, or `null` for the server's default) choose the engines the model updater requests (see
+  "Engines from the cloud"). They're set on the model updater only, as `GL_TENSORRT_ENGINE_OPT_BATCH_SIZE`,
+  `GL_TENSORRT_ENGINE_MAX_BATCH_SIZE` and `GL_TENSORRT_ENGINE_PRECISION`, are also validated in any mode, and
+  don't change the inference pod template.
 
 `--set gpuSharing=mps` lets Triton inference pods share each GPU through CUDA MPS. Without it the GPU
 time-slices between the pods' separate CUDA contexts; with it their kernels run side by side.
